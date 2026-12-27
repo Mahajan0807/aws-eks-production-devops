@@ -36,7 +36,7 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout source code
+      - name: Checkout source codegi
         uses: actions/checkout@v4
 
       - name: Debug OIDC claims
@@ -97,7 +97,7 @@ jobs:
           BACKEND_MODE: ${{ inputs.bootstrap_backend_mode }}
         run: |
           if [[ "$COMPONENT" == "bootstrap" && "$BACKEND_MODE" == "local" ]]; then
-            terraform init -backend=false
+            terraform init -input=false -reconfigure -backend=false
           else
             terraform init -input=false
           fi
