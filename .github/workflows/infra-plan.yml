@@ -36,20 +36,8 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout source codegi
+      - name: Checkout source code
         uses: actions/checkout@v4
-
-      - name: Debug OIDC claims
-        uses: actions/github-script@v7
-        with:
-          script: |
-            const token = await core.getIDToken('sts.amazonaws.com');
-            const claims = JSON.parse(
-              Buffer.from(token.split('.')[1], 'base64url').toString()
-            );
-            core.info(`ISS: ${claims.iss}`);
-            core.info(`AUD: ${claims.aud}`);
-            core.info(`SUB: ${claims.sub}`);
 
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@v4
@@ -86,8 +74,7 @@ jobs:
           esac
 
       - name: Check Terraform formatting
-        run: |
-          terraform fmt -check -recursive infrastructure/
+        run: terraform fmt -check -recursive infrastructure/
 
       - name: Initialize Terraform
         working-directory: ${{ steps.config.outputs.directory }}
@@ -97,13 +84,12 @@ jobs:
           BACKEND_MODE: ${{ inputs.bootstrap_backend_mode }}
         run: |
           if [[ "$COMPONENT" == "bootstrap" && "$BACKEND_MODE" == "local" ]]; then
-            terraform init -input=false -reconfigure -backend=false
+            terraform init -input=false -reconfigure
           else
             terraform init -input=false
           fi
 
       - name: Validate Terraform
-        if: ${{ !(inputs.component == 'bootstrap' && inputs.bootstrap_backend_mode == 'local') }}
         working-directory: ${{ steps.config.outputs.directory }}
         run: terraform validate
 
