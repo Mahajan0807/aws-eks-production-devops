@@ -1,0 +1,118 @@
+
+name: Terraform Infrastructure Plan
+
+on:
+  workflow_dispatch:
+    inputs:
+      component:
+        description: "Select infrastructure component"
+        required: true
+        type: choice
+        options:
+          - bootstrap
+          - ecr
+          - eks
+
+      bootstrap_backend_mode:
+        description: "Bootstrap state mode (used only for bootstrap)"
+        required: true
+        type: choice
+        options:
+          - local
+          - remote
+        default: local
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  AWS_REGION: ap-south-1
+  TF_IN_AUTOMATION: true
+
+jobs:
+  terraform-plan:
+    name: Plan ${{ inputs.component }}
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_TERRAFORM_PLAN_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.15.4"
+          terraform_wrapper: false
+
+      - name: Select Terraform directory
+        id: config
+        shell: bash
+        env:
+          COMPONENT: ${{ inputs.component }}
+        run: |
+          case "$COMPONENT" in
+            bootstrap)
+              echo "directory=infrastructure/bootstrap" >> "$GITHUB_OUTPUT"
+              ;;
+            ecr)
+              echo "directory=infrastructure/ecr" >> "$GITHUB_OUTPUT"
+              ;;
+            eks)
+              echo "directory=infrastructure/eks" >> "$GITHUB_OUTPUT"
+              ;;
+            *)
+              echo "Invalid component"
+              exit 1
+              ;;
+          esac
+
+      - name: Check Terraform formatting
+        run: |
+          terraform fmt -check -recursive infrastructure/
+
+      - name: Initialize Terraform
+        working-directory: ${{ steps.config.outputs.directory }}
+        shell: bash
+        env:
+          COMPONENT: ${{ inputs.component }}
+          BACKEND_MODE: ${{ inputs.bootstrap_backend_mode }}
+        run: |
+          if [[ "$COMPONENT" == "bootstrap" && "$BACKEND_MODE" == "local" ]]; then
+            terraform init -backend=false
+          else
+            terraform init -input=false
+          fi
+
+      - name: Validate Terraform
+        working-directory: ${{ steps.config.outputs.directory }}
+        run: terraform validate
+
+      - name: Generate Terraform plan
+        working-directory: ${{ steps.config.outputs.directory }}
+        run: |
+          terraform plan \
+            -input=false \
+            -lock-timeout=5m \
+            -out=tfplan
+
+      - name: Export readable plan
+        working-directory: ${{ steps.config.outputs.directory }}
+        run: |
+          terraform show -no-color tfplan > tfplan.txt
+
+      - name: Upload Terraform plan
+        uses: actions/upload-artifact@v4
+        with:
+          name: terraform-plan-${{ inputs.component }}
+          path: |
+            ${{ steps.config.outputs.directory }}/tfplan
+            ${{ steps.config.outputs.directory }}/tfplan.txt
+          retention-days: 5
+          if-no-files-found: error

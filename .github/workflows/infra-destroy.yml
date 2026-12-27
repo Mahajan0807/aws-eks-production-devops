@@ -1,0 +1,161 @@
+
+name: Terraform Infrastructure Destroy
+
+on:
+  workflow_dispatch:
+    inputs:
+      component:
+        description: "Select infrastructure to destroy"
+        required: true
+        type: choice
+        options:
+          - ecr
+          - eks
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  AWS_REGION: ap-south-1
+  TF_IN_AUTOMATION: true
+
+concurrency:
+  group: terraform-destroy-${{ inputs.component }}
+  cancel-in-progress: false
+
+jobs:
+  destroy-plan:
+    name: Generate Destroy Plan
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@v4
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.15.4"
+          terraform_wrapper: false
+
+      - name: Select Terraform directory
+        id: config
+        shell: bash
+        env:
+          COMPONENT: ${{ inputs.component }}
+        run: |
+          case "$COMPONENT" in
+            ecr)
+              echo "directory=infrastructure/ecr" >> "$GITHUB_OUTPUT"
+              ;;
+            eks)
+              echo "directory=infrastructure/eks" >> "$GITHUB_OUTPUT"
+              ;;
+            *)
+              echo "Invalid destroy target"
+              exit 1
+              ;;
+          esac
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_TERRAFORM_PLAN_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Initialize Terraform
+        working-directory: ${{ steps.config.outputs.directory }}
+        run: terraform init -input=false
+
+      - name: Validate Terraform
+        working-directory: ${{ steps.config.outputs.directory }}
+        run: terraform validate
+
+      - name: Generate destroy plan
+        working-directory: ${{ steps.config.outputs.directory }}
+        run: |
+          terraform plan \
+            -destroy \
+            -input=false \
+            -lock-timeout=5m \
+            -out=destroy.tfplan
+
+      - name: Export readable destroy plan
+        working-directory: ${{ steps.config.outputs.directory }}
+        run: |
+          terraform show -no-color destroy.tfplan > destroy-plan.txt
+
+      - name: Upload destroy plan
+        uses: actions/upload-artifact@v4
+        with:
+          name: terraform-destroy-plan-${{ inputs.component }}
+          path: |
+            ${{ steps.config.outputs.directory }}/destroy.tfplan
+            ${{ steps.config.outputs.directory }}/destroy-plan.txt
+          retention-days: 5
+          if-no-files-found: error
+
+  destroy-apply:
+    name: Approval and Destroy
+    needs: destroy-plan
+    runs-on: ubuntu-latest
+
+    environment: dev-infrastructure
+
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@v4
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.15.4"
+          terraform_wrapper: false
+
+      - name: Select Terraform directory
+        id: config
+        shell: bash
+        env:
+          COMPONENT: ${{ inputs.component }}
+        run: |
+          case "$COMPONENT" in
+            ecr)
+              echo "directory=infrastructure/ecr" >> "$GITHUB_OUTPUT"
+              ;;
+            eks)
+              echo "directory=infrastructure/eks" >> "$GITHUB_OUTPUT"
+              ;;
+            *)
+              echo "Invalid destroy target"
+              exit 1
+              ;;
+          esac
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_TERRAFORM_APPLY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Initialize Terraform
+        working-directory: ${{ steps.config.outputs.directory }}
+        run: terraform init -input=false
+
+      - name: Download destroy plan
+        uses: actions/download-artifact@v4
+        with:
+          name: terraform-destroy-plan-${{ inputs.component }}
+          path: ${{ steps.config.outputs.directory }}
+
+      - name: Apply approved destroy plan
+        working-directory: ${{ steps.config.outputs.directory }}
+        run: |
+          terraform apply \
+            -input=false \
+            -lock-timeout=5m \
+            destroy.tfplan
+
+      - name: Verify remaining resources in Terraform state
+        working-directory: ${{ steps.config.outputs.directory }}
+        run: terraform state list
