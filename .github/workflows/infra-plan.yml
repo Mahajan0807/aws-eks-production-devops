@@ -103,6 +103,7 @@ jobs:
           fi
 
       - name: Validate Terraform
+        if: ${{ !(inputs.component == 'bootstrap' && inputs.bootstrap_backend_mode == 'local') }}
         working-directory: ${{ steps.config.outputs.directory }}
         run: terraform validate
 
