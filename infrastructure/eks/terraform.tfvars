@@ -1,0 +1,5 @@
+aws_region         = "ap-south-1"
+environment        = "dev"
+cluster_name       = "aws-eks-production-devops"
+kubernetes_version = "1.37"
+node_instance_type = "t3.medium"
