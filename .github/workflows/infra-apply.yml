@@ -37,7 +37,7 @@ env:
   TF_IN_AUTOMATION: true
 
 concurrency:
-  group: terraform-apply-${{ inputs.component }}
+  group: terraform-write-${{ inputs.component }}
   cancel-in-progress: false
 
 jobs:
@@ -48,8 +48,37 @@ jobs:
     environment: dev-infrastructure
 
     steps:
+      
+      - name: Verify plan run and retrieve source commit
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PLAN_RUN_ID: ${{ inputs.plan_run_id }}
+          COMPONENT: ${{ inputs.component }}
+        run: |
+          RUN=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${PLAN_RUN_ID}")
+
+          test "$(jq -r '.name' <<< "$RUN")" = "Terraform Infrastructure Plan"
+          test "$(jq -r '.path' <<< "$RUN")" = ".github/workflows/infra-plan.yml"
+          test "$(jq -r '.event' <<< "$RUN")" = "workflow_dispatch"
+          test "$(jq -r '.status' <<< "$RUN")" = "completed"
+          test "$(jq -r '.conclusion' <<< "$RUN")" = "success"
+          test "$(jq -r '.head_branch' <<< "$RUN")" = "main"
+
+          ARTIFACTS=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${PLAN_RUN_ID}/artifacts")
+
+          jq -e --arg name "terraform-plan-${COMPONENT}" \
+            '.artifacts[] | select(.name == $name and .expired == false)' \
+            <<< "$ARTIFACTS" > /dev/null
+
+          SHA=$(jq -r '.head_sha' <<< "$RUN")
+          test -n "$SHA"
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+
       - name: Checkout source code
         uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.plan.outputs.sha }}
 
       - name: Setup Terraform
         uses: hashicorp/setup-terraform@v3

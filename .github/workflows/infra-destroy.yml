@@ -21,7 +21,7 @@ env:
   TF_IN_AUTOMATION: true
 
 concurrency:
-  group: terraform-destroy-${{ inputs.component }}
+  group: terraform-write-${{ inputs.component }}
   cancel-in-progress: false
 
 jobs:
