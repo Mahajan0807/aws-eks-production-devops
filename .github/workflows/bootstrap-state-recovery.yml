@@ -1,0 +1,68 @@
+
+name: Bootstrap S3 State Recovery
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  AWS_REGION: ap-south-1
+  TF_IN_AUTOMATION: true
+
+concurrency:
+  group: terraform-write-bootstrap
+  cancel-in-progress: false
+
+jobs:
+  recover-state:
+    name: Import existing S3 bucket and migrate state
+    runs-on: ubuntu-latest
+    environment: dev-infrastructure
+
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_TERRAFORM_APPLY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Verify AWS identity
+        run: aws sts get-caller-identity
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.15.4"
+          terraform_wrapper: false
+
+      - name: Initialize local state
+        working-directory: infrastructure/bootstrap
+        run: terraform init -backend=false -input=false
+
+      - name: Import existing S3 bucket
+        working-directory: infrastructure/bootstrap
+        run: |
+          terraform import \
+            -input=false \
+            aws_s3_bucket.terraform_state \
+            aws-eks-production-devops-tfstate-310139746442
+
+      - name: Migrate state to S3 backend
+        working-directory: infrastructure/bootstrap
+        run: |
+          terraform init \
+            -migrate-state \
+            -force-copy \
+            -input=false
+
+      - name: Verify migrated state
+        working-directory: infrastructure/bootstrap
+        run: |
+          terraform state list
+          terraform state show aws_s3_bucket.terraform_state
