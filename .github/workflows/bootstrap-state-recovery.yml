@@ -18,7 +18,7 @@ concurrency:
 
 jobs:
   recover-state:
-    name: Import existing S3 bucket and migrate state
+    name: Import existing S3 bucket into remote state
     runs-on: ubuntu-latest
     environment: dev-infrastructure
 
@@ -35,34 +35,43 @@ jobs:
       - name: Verify AWS identity
         run: aws sts get-caller-identity
 
+      - name: Verify existing S3 bucket
+        run: |
+          aws s3api head-bucket \
+            --bucket aws-eks-production-devops-tfstate-310139746442
+
       - name: Setup Terraform
         uses: hashicorp/setup-terraform@v3
         with:
           terraform_version: "1.15.4"
           terraform_wrapper: false
 
-      - name: Initialize local state
-        working-directory: infrastructure/bootstrap
-        run: terraform init -backend=false -input=false
-
-      - name: Import existing S3 bucket
-        working-directory: infrastructure/bootstrap
-        run: |
-          terraform import \
-            -input=false \
-            aws_s3_bucket.terraform_state \
-            aws-eks-production-devops-tfstate-310139746442
-
-      - name: Migrate state to S3 backend
+      - name: Initialize S3 remote backend
         working-directory: infrastructure/bootstrap
         run: |
           terraform init \
-            -migrate-state \
-            -force-copy \
+            -reconfigure \
             -input=false
 
-      - name: Verify migrated state
+      - name: Import existing S3 bucket
+        working-directory: infrastructure/bootstrap
+        shell: bash
+        run: |
+          if terraform state list 2>/dev/null | grep -Fxq 'aws_s3_bucket.terraform_state'; then
+            echo "S3 bucket is already managed in Terraform state."
+          else
+            terraform import \
+              -input=false \
+              -lock-timeout=5m \
+              aws_s3_bucket.terraform_state \
+              aws-eks-production-devops-tfstate-310139746442
+          fi
+
+      - name: Verify remote Terraform state
         working-directory: infrastructure/bootstrap
         run: |
+          echo "Resources in remote state:"
           terraform state list
+
+          echo "Imported bucket details:"
           terraform state show aws_s3_bucket.terraform_state
