@@ -20,6 +20,7 @@ on:
 
 permissions:
   contents: read
+  
 
 env:
   IMAGE_NAME: aws-eks-production-devops
