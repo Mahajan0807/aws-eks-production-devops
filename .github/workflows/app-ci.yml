@@ -1,5 +1,4 @@
-
-name: Application CI
+name: Application CI/CD
 
 on:
   push:
@@ -7,58 +6,61 @@ on:
       - main
     paths:
       - "application/**"
-      - ".github/workflows/app-ci.yml"
-
-  pull_request:
-    branches:
-      - main
-    paths:
-      - "application/**"
-      - ".github/workflows/app-ci.yml"
+      - "kubernetes/**"
+      - ".github/workflows/app-ci-cd.yml"
 
   workflow_dispatch:
 
 permissions:
   contents: read
-  
+  id-token: write
 
 env:
+  AWS_REGION: ap-south-1
+  EKS_CLUSTER_NAME: aws-eks-production-devops
+  ECR_REPOSITORY: aws-eks-production-devops
+  K8S_NAMESPACE: dev
+  DEPLOYMENT_NAME: app-deployment
+  CONTAINER_NAME: flask-app
   IMAGE_NAME: aws-eks-production-devops
 
 jobs:
-  test-and-build:
-    name: Test, Build and Scan
+  ci-cd:
+    name: Test, Scan, Push to ECR and Deploy to EKS
     runs-on: ubuntu-latest
 
     steps:
+      # 1. Checkout
       - name: Checkout source code
         uses: actions/checkout@v4
 
+      # 2. Python setup
       - name: Setup Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
+      # 3. Install dependencies
       - name: Install dependencies
         working-directory: application
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
+      # 4. Unit tests
       - name: Run unit tests
         working-directory: application
         run: |
           python -m unittest -v test_app.py
 
-      - name: Setup Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
+      # 5. Build Docker image
       - name: Build Docker image
         run: |
           docker build \
             -t $IMAGE_NAME:${GITHUB_SHA} \
             ./application
 
+      # 6. Trivy security scan
       - name: Scan Docker image with Trivy
         uses: aquasecurity/trivy-action@v0.36.0
         with:
@@ -69,55 +71,71 @@ jobs:
           vuln-type: os,library
           severity: CRITICAL,HIGH
 
-#   ------------------------------------------------
-#   ECR PUSH JOB
-#   Enable after ECR repository and IAM OIDC role
-#   are created and verified.
-#   ------------------------------------------------
-
-  push-to-ecr:
-    name: Push Image to Amazon ECR
-    needs: test-and-build
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
-  
-    permissions:
-      contents: read
-      id-token: write
-  
-    steps:
-      - name: Checkout source code
-        uses: actions/checkout@v4
-  
-      - name: Configure AWS credentials
+      # 7. Authenticate to AWS using ECR role
+      - name: Configure AWS ECR credentials
         uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ secrets.AWS_ECR_PUSH_ROLE_ARN }}
-          aws-region: ap-south-1
-      - name: Verify AWS identity and ECR access
-        run: |
-          echo "Checking AWS identity..."
-          aws sts get-caller-identity
+          aws-region: ${{ env.AWS_REGION }}
 
-          echo "Checking ECR repository..."
-          aws ecr describe-repositories \
-            --repository-names aws-eks-production-devops \
-            --region ap-south-1
-
-          echo "Checking ECR authorization..."
-          aws ecr get-authorization-token \
-            --region ap-south-1
-  
+      # 8. Login to ECR
       - name: Login to Amazon ECR
         id: login-ecr
         uses: aws-actions/amazon-ecr-login@v2
-  
-      - name: Build and push Docker image
+
+      # 9. Push image
+      - name: Push image to ECR
         env:
           REGISTRY: ${{ steps.login-ecr.outputs.registry }}
         run: |
-          docker build \
-            -t $REGISTRY/$IMAGE_NAME:${GITHUB_SHA} \
-            ./application
-  
-          docker push $REGISTRY/$IMAGE_NAME:${GITHUB_SHA}
+          docker tag \
+            $IMAGE_NAME:${GITHUB_SHA} \
+            $REGISTRY/$ECR_REPOSITORY:${GITHUB_SHA}
+
+          docker push \
+            $REGISTRY/$ECR_REPOSITORY:${GITHUB_SHA}
+
+      # 10. Switch to EKS deployment role
+      - name: Configure AWS EKS deployment credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_APP_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      # 11. Configure kubectl
+      - name: Configure kubectl
+        run: |
+          aws eks update-kubeconfig \
+            --region "$AWS_REGION" \
+            --name "$EKS_CLUSTER_NAME"
+
+      # 12. Ensure namespace exists
+      - name: Create namespace if required
+        run: |
+          kubectl create namespace "$K8S_NAMESPACE" \
+            --dry-run=client -o yaml | kubectl apply -f -
+
+      # 13. Deploy application
+      - name: Deploy application to EKS
+        env:
+          REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+        run: |
+          IMAGE="$REGISTRY/$ECR_REPOSITORY:$GITHUB_SHA"
+
+          kubectl set image deployment/$DEPLOYMENT_NAME \
+            $CONTAINER_NAME=$IMAGE \
+            -n $K8S_NAMESPACE
+
+      # 14. Verify rollout
+      - name: Verify deployment rollout
+        run: |
+          kubectl rollout status deployment/$DEPLOYMENT_NAME \
+            -n $K8S_NAMESPACE \
+            --timeout=180s
+
+      # 15. Verify resources
+      - name: Verify Kubernetes resources
+        run: |
+          kubectl get deployments -n $K8S_NAMESPACE
+          kubectl get pods -n $K8S_NAMESPACE
+          kubectl get services -n $K8S_NAMESPACE
