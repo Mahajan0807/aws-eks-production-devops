@@ -4,7 +4,7 @@ resource "aws_eks_cluster" "main" {
   role_arn = var.cluster_role_arn
   version  = var.kubernetes_version
 
-    access_config {
+  access_config {
     authentication_mode = "API_AND_CONFIG_MAP"
   }
 
