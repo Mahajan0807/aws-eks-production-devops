@@ -26,7 +26,7 @@ jobs:
     name: Deploy Application to EKS
     runs-on: ubuntu-latest
 
-    # Enable after infrastructure and IAM are ready.
+    # Enable after infrastructure and IAM are created and verified.
     if: false
 
     steps:
