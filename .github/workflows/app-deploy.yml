@@ -1,4 +1,3 @@
-
 name: Application Deploy
 
 on:
@@ -9,7 +8,14 @@ on:
         required: true
         type: string
 
-permissions: 
+  workflow_run:
+    workflows: ["Application CI"]
+    types:
+      - completed
+    branches:
+      - main
+
+permissions:
   contents: read
   id-token: write
 
@@ -26,22 +32,21 @@ jobs:
     name: Deploy Application to EKS
     runs-on: ubuntu-latest
 
-    # Enable after infrastructure and IAM are created and verified.
-    if: false
+    # Manual run OR successful Application CI triggered by a push.
+    if: |
+      github.event_name == 'workflow_dispatch' ||
+      (
+        github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.head_branch == 'main'
+      )
 
     steps:
-      - name: Checkout source code
-        uses: actions/checkout@v4
-
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ secrets.AWS_APP_DEPLOY_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
-
-      - name: Login to Amazon ECR
-        id: login-ecr
-        uses: aws-actions/amazon-ecr-login@v2
 
       - name: Configure kubectl
         run: |
@@ -49,13 +54,23 @@ jobs:
             --region "$AWS_REGION" \
             --name "$EKS_CLUSTER_NAME"
 
-      - name: Deploy application
-        env:
-          REGISTRY: ${{ steps.login-ecr.outputs.registry }}
-          IMAGE_TAG: ${{ inputs.image_tag }}
+      - name: Set image tag
+        id: image
         run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "tag=${{ inputs.image_tag }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "tag=${{ github.event.workflow_run.head_sha }}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Deploy application
+        run: |
+          IMAGE="$(
+            echo "310139746442.dkr.ecr.${AWS_REGION}.amazonaws.com/${ECR_REPOSITORY}:${{ steps.image.outputs.tag }}"
+          )"
+
           kubectl set image deployment/$DEPLOYMENT_NAME \
-            $CONTAINER_NAME=$REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG \
+            $CONTAINER_NAME=$IMAGE \
             -n $K8S_NAMESPACE
 
       - name: Verify deployment rollout
@@ -64,7 +79,8 @@ jobs:
             -n $K8S_NAMESPACE \
             --timeout=180s
 
-      - name: Verify application pods
+      - name: Verify application pods and service
         run: |
           kubectl get pods -n $K8S_NAMESPACE
           kubectl get service -n $K8S_NAMESPACE
+          kubectl get deployment -n $K8S_NAMESPACE
